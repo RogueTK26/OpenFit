@@ -125,24 +125,89 @@ class WiiBalanceBoard(private val device: BluetoothDevice) {
     }
 }`;
 
-  const zeppBleCode = `// Android Kotlin: Amazfit Balance 2 BLE + Health Connect Sync
-import android.bluetooth.*
+  const healthConnectWeightCode = `// Android Kotlin: Health Connect WeightRecord Sync & WebView Bridge
+// AndroidManifest.xml:
+//   <uses-permission android:name="android.permission.health.WRITE_WEIGHT" />
+//   <uses-permission android:name="android.permission.health.READ_WEIGHT" />
+import android.content.Context
+import android.webkit.JavascriptInterface
 import androidx.health.connect.client.HealthConnectClient
-import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.records.metadata.Device
+import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.units.Mass
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneOffset
 
-val HEART_RATE_SERVICE_UUID = UUID.fromString("0000180D-0000-1000-8000-00805f9b34fb")
-val HR_MEASUREMENT_CHAR_UUID = UUID.fromString("00002A37-0000-1000-8000-00805f9b34fb")
+class HealthConnectWeightBridge(private val context: Context) {
+    private val client: HealthConnectClient by lazy {
+        HealthConnectClient.getOrCreate(context)
+    }
 
-fun setupGattCallback(gatt: BluetoothGatt) {
-    val service = gatt.getService(HEART_RATE_SERVICE_UUID)
-    val char = service.getCharacteristic(HR_MEASUREMENT_CHAR_UUID)
-    gatt.setCharacteristicNotification(char, true)
+    val requiredPermissions = setOf(
+        HealthPermission.getWritePermission(WeightRecord::class),
+        HealthPermission.getReadPermission(WeightRecord::class)
+    )
+
+    @JavascriptInterface
+    fun isHealthConnectAvailable(): Boolean {
+        return HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
+    }
+
+    @JavascriptInterface
+    fun hasWeightWritePermission(): Boolean = runBlocking {
+        val granted = client.permissionController.getGrantedPermissions()
+        granted.contains(HealthPermission.getWritePermission(WeightRecord::class))
+    }
+
+    @JavascriptInterface
+    fun insertWeightRecord(payloadJson: String): String = runBlocking {
+        try {
+            val json = JSONObject(payloadJson)
+            val weightKg = json.getDouble("weightKg")
+            val time = Instant.parse(json.getString("time"))
+            val zoneOffset = ZoneOffset.of(json.getString("zoneOffset"))
+            val clientRecordId = json.getString("clientRecordId")
+            val manufacturer = json.optString("manufacturer", "Nintendo")
+            val model = json.optString("model", "RVL-WBC-01")
+            val isManual = json.optString("recordingMethod") == "manual_entry"
+
+            val metadata = if (isManual) {
+                Metadata.manualEntry(
+                    clientRecordId = clientRecordId,
+                    clientRecordVersion = 1L
+                )
+            } else {
+                Metadata.autoRecorded(
+                    clientRecordId = clientRecordId,
+                    clientRecordVersion = 1L,
+                    device = Device(
+                        type = Device.TYPE_SCALE,
+                        manufacturer = manufacturer,
+                        model = model
+                    )
+                )
+            }
+
+            val record = WeightRecord(
+                weight = Mass.kilograms(weightKg),
+                time = time,
+                zoneOffset = zoneOffset,
+                metadata = metadata
+            )
+
+            val response = client.insertRecords(listOf(record))
+            val id = response.recordIdsList.firstOrNull().orEmpty()
+            JSONObject().put("success", true).put("recordId", id).toString()
+        } catch (e: Exception) {
+            JSONObject().put("success", false).put("error", e.message ?: "Insert failed").toString()
+        }
+    }
 }
-
-// Writes Wii Fit workout session directly to Android Health Connect
-suspend fun recordWiiFitSession(healthClient: HealthConnectClient, avgBpm: Long, calories: Double) {
-    // Inserts ExerciseSessionRecord & HeartRateRecord
-}`;
+// Register on WebView: webView.addJavascriptInterface(HealthConnectWeightBridge(ctx), "OpenFitAndroidBridge")`;
 
   return (
     <div className="space-y-6">
@@ -310,6 +375,23 @@ suspend fun recordWiiFitSession(healthClient: HealthConnectClient, avgBpm: Long,
               <code>{androidKotlinCode}</code>
             </pre>
           </div>
+
+          {/* Android Health Connect WeightRecord Bridge Sample */}
+          <div className="bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden shadow-xs">
+            <div className="flex items-center justify-between px-5 py-3 border-b border-slate-800 bg-slate-900/60 text-xs font-mono text-slate-300">
+              <span>HealthConnectWeightBridge.kt (WeightRecord + WebView JavascriptInterface)</span>
+              <button
+                onClick={() => copyToClipboard(healthConnectWeightCode, 'hc-android')}
+                className="flex items-center gap-1.5 text-slate-400 hover:text-white transition-colors cursor-pointer"
+              >
+                {copiedIndex === 'hc-android' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                <span>{copiedIndex === 'hc-android' ? 'Copied' : 'Copy Code'}</span>
+              </button>
+            </div>
+            <pre className="p-5 text-xs font-mono text-slate-300 overflow-x-auto leading-relaxed">
+              <code>{healthConnectWeightCode}</code>
+            </pre>
+          </div>
         </div>
       )}
 
@@ -376,20 +458,20 @@ suspend fun recordWiiFitSession(healthClient: HealthConnectClient, avgBpm: Long,
             </div>
           </div>
 
-          {/* Amazfit BLE + Health Connect Kotlin Sample */}
+          {/* Health Connect WeightRecord Kotlin Sample */}
           <div className="bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden shadow-xs">
             <div className="flex items-center justify-between px-5 py-3 border-b border-slate-800 bg-slate-900/60 text-xs font-mono text-slate-300">
-              <span>AmazfitHealthConnect.kt (BLE GATT 0x180D + Health Connect)</span>
+              <span>HealthConnectWeightBridge.kt (Android Health Connect WeightRecord Sync)</span>
               <button
-                onClick={() => copyToClipboard(zeppBleCode, 'zepp')}
+                onClick={() => copyToClipboard(healthConnectWeightCode, 'hc-wearables')}
                 className="flex items-center gap-1.5 text-slate-400 hover:text-white transition-colors cursor-pointer"
               >
-                {copiedIndex === 'zepp' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                <span>{copiedIndex === 'zepp' ? 'Copied' : 'Copy Code'}</span>
+                {copiedIndex === 'hc-wearables' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                <span>{copiedIndex === 'hc-wearables' ? 'Copied' : 'Copy Code'}</span>
               </button>
             </div>
             <pre className="p-5 text-xs font-mono text-slate-300 overflow-x-auto leading-relaxed">
-              <code>{zeppBleCode}</code>
+              <code>{healthConnectWeightCode}</code>
             </pre>
           </div>
         </div>

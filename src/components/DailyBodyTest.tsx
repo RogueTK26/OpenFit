@@ -14,6 +14,11 @@ import {
   BOARD_LENGTH_MM,
 } from '../lib/balanceBoardMath';
 import {
+  loadHealthConnectSettings,
+  syncWeightToHealthConnect,
+  WeightSyncOutcome,
+} from '../lib/healthConnectSync';
+import {
   Scale,
   Activity,
   Heart,
@@ -22,6 +27,7 @@ import {
   Sparkles,
   ChevronRight,
   User,
+  UploadCloud,
 } from 'lucide-react';
 
 interface DailyBodyTestProps {
@@ -44,6 +50,7 @@ export const DailyBodyTest: React.FC<DailyBodyTestProps> = ({
   const [countdown, setCountdown] = useState(10);
   const [swayHistory, setSwayHistory] = useState<SwayPoint[]>([]);
   const [testResult, setTestResult] = useState<BodyTestResult | null>(null);
+  const [hcSyncFeedback, setHcSyncFeedback] = useState<WeightSyncOutcome | null>(null);
 
   // Canvas ref for real-time CoP rendering
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -67,6 +74,7 @@ export const DailyBodyTest: React.FC<DailyBodyTestProps> = ({
     setStage('weighing');
     setCountdown(3);
     setSwayHistory([]);
+    setHcSyncFeedback(null);
   };
 
   useEffect(() => {
@@ -158,10 +166,33 @@ export const DailyBodyTest: React.FC<DailyBodyTestProps> = ({
       swayAreaMm2: analysis.areaMm2,
       swayVelocityMmPerSec: analysis.pathVelocityMmPerSec,
       postureAssessment,
+      isSimulated: latestBalance.isSimulated,
     };
 
     setTestResult(result);
+
+    const hcSettings = loadHealthConnectSettings();
+    if (hcSettings.autoSyncAfterBodyTest) {
+      const outcome = syncWeightToHealthConnect({
+        weightKg: result.weightKg,
+        source: 'wii_balance_board',
+        isSimulated: result.isSimulated,
+      });
+      setHcSyncFeedback(outcome);
+    }
+
     setStage('results');
+  };
+
+  const handleSyncResultToHealthConnect = (overrideAllowSimulated = false) => {
+    if (!testResult) return;
+    const outcome = syncWeightToHealthConnect({
+      weightKg: testResult.weightKg,
+      source: 'wii_balance_board',
+      isSimulated: testResult.isSimulated,
+      overrideAllowSimulated,
+    });
+    setHcSyncFeedback(outcome);
   };
 
   // -------------------------------------------------------------
@@ -679,16 +710,45 @@ export const DailyBodyTest: React.FC<DailyBodyTestProps> = ({
               </div>
             </div>
 
-            <div className="mt-8 pt-6 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                Test Date: {testResult.date} · Calibrated via EEPROM 0x0020
-              </span>
-              <button
-                onClick={startTest}
-                className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-medium text-xs shadow-xs transition-colors cursor-pointer"
+            {hcSyncFeedback && (
+              <div
+                className={`mt-6 p-3.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  hcSyncFeedback.ok
+                    ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
+                    : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300'
+                }`}
               >
-                Retake Body Test
-              </button>
+                <span>{hcSyncFeedback.message}</span>
+                {hcSyncFeedback.blockedReason === 'simulated_disabled' && (
+                  <button
+                    onClick={() => handleSyncResultToHealthConnect(true)}
+                    className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                  >
+                    Queue Simulated Test Record
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="mt-6 pt-6 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                Test Date: {testResult.date} · {testResult.isSimulated ? 'Simulated 50Hz' : 'Live WebHID'} · Calibrated via EEPROM 0x0020
+              </span>
+              <div className="flex items-center gap-2.5">
+                <button
+                  onClick={() => handleSyncResultToHealthConnect(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-medium text-xs transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <UploadCloud className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Sync Weight to Health Connect</span>
+                </button>
+                <button
+                  onClick={startTest}
+                  className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-medium text-xs shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Retake Body Test
+                </button>
+              </div>
             </div>
           </div>
         </div>

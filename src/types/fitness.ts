@@ -102,4 +102,36 @@ export interface BodyTestResult {
   swayAreaMm2: number;
   swayVelocityMmPerSec: number;
   postureAssessment: string;
+  isSimulated: boolean;
 }
+
+export type HealthConnectDeviceSource =
+  | 'wii_balance_board'
+  | 'renpho_morphoscan_nova'
+  | 'manual_entry';
+
+export type HealthConnectSyncStatus = 'queued' | 'exported' | 'synced_bridge';
+
+export interface HealthConnectWeightRecord {
+  clientRecordId: string;
+  clientRecordVersion: number;
+  time: string; // ISO-8601 UTC timestamp
+  zoneOffset: string; // e.g. "-08:00"
+  weightKg: number;
+  weightLbs: number;
+  source: HealthConnectDeviceSource;
+  manufacturer: string;
+  model: string;
+  recordingMethod: 'auto_recorded' | 'manual_entry';
+  isSimulated: boolean;
+  status: HealthConnectSyncStatus;
+  healthConnectRecordId?: string;
+  syncedAt?: string;
+}
+
+export interface HealthConnectSettings {
+  autoSyncAfterBodyTest: boolean;
+  preferredSource: 'wii_balance_board' | 'renpho_morphoscan_nova';
+  allowSimulatedTestSync: boolean;
+}
+
