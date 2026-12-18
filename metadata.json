@@ -1,0 +1,6 @@
+{
+  "name": "OpenFit - Modern Wii Fit & Multi-Sensor Companion",
+  "description": "Linux and Android architectural specification, native roadmap, and interactive Wii Fit daily body test companion with Wii Balance Board WebHID, Amazfit and Renpho Web Bluetooth, and postural sway balance tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
