@@ -1,3 +1,8 @@
+/*
+ * Module: balanceBoardMath.ts | Role: Pure biomechanics math for Wii Balance Board calibration, CoP, and Fitness Age.
+ * Constraints: Stateless pure functions; preserves Nintendo RVL-WBC-01 433x238mm geometry and 3-point EEPROM curves.
+ */
+
 import {
   BoardCalibrationData,
   CalibrationSensorPoints,
@@ -17,10 +22,12 @@ export const DEFAULT_CALIBRATION: BoardCalibrationData = {
   bottomRight: { c0: 461, c17: 2110, c34: 3715 },
 };
 
-/**
- * Nintendo Wii Balance Board official piecewise linear calibration formula
- * Evaluates mass based on 0kg, 17kg, and 34kg calibration points.
- */
+// [L1 Advanced] WHY: Strain gauges exhibit slight load-cell non-linearity across 0-34 kg, requiring piecewise interpolation.
+// [L2 Intermediate] Maps a 16-bit raw ADC reading to kilograms using EEPROM C0, C17, and C34 calibration anchors.
+// [L3 Basic] This function turns a raw sensor number from one corner of the Wii Balance Board into kilograms.
+// Below c0 (empty board), it returns 0 kg. Between c0 and c17, it scales linearly up to 17 kg; above c17,
+// it uses the second calibration slope up to and beyond 34 kg.
+// [EDGE CASE] Guards against division by zero if calibration spans (c17 - c0 or c34 - c17) are zero or negative.
 export function calculateSensorMass(raw: number, cal: CalibrationSensorPoints): number {
   if (raw <= cal.c0) {
     return 0;
@@ -35,9 +42,6 @@ export function calculateSensorMass(raw: number, cal: CalibrationSensorPoints): 
   return 17.0 + 17.0 * ((raw - cal.c17) / span);
 }
 
-/**
- * Calculates mass for all 4 strain gauges using board calibration constants
- */
 export function calculateCornerMasses(
   raw: StrainGaugeReadings,
   calibration: BoardCalibrationData = DEFAULT_CALIBRATION
@@ -50,11 +54,11 @@ export function calculateCornerMasses(
   };
 }
 
-/**
- * Calculates Center of Pressure (CoP) coordinates in millimeters from the center of the board.
- * Positive X: Right, Negative X: Left (-216.5 to +216.5 mm)
- * Positive Y: Front/Top, Negative Y: Back/Bottom (-119.0 to +119.0 mm)
- */
+// [L1 Advanced] WHY: Center of Pressure (CoP) decouples posture sway from total body mass via normalized corner moments.
+// [L2 Intermediate] Computes medio-lateral (X) and antero-posterior (Y) CoP offsets in millimeters and normalized [-1, 1] space.
+// [L3 Basic] This function finds where your weight is centered on the board. If you lean right, rightSum beats leftSum
+// so copX moves positive; if you lean forward onto your toes, topSum beats bottomSum so copY moves positive.
+// [EDGE CASE] Returns centered zeros when total mass is under 1.0 kg (empty board / sensor noise floor) to prevent wild jitter.
 export function calculateCenterOfPressure(mass: StrainGaugeReadings): {
   copX: number;
   copY: number;
@@ -65,7 +69,6 @@ export function calculateCenterOfPressure(mass: StrainGaugeReadings): {
   const total = mass.topLeft + mass.topRight + mass.bottomLeft + mass.bottomRight;
 
   if (total < 1.0) {
-    // Empty board / noise threshold
     return { copX: 0, copY: 0, normX: 0, normY: 0, totalWeight: 0 };
   }
 
@@ -74,11 +77,9 @@ export function calculateCenterOfPressure(mass: StrainGaugeReadings): {
   const topSum = mass.topLeft + mass.topRight;
   const bottomSum = mass.bottomLeft + mass.bottomRight;
 
-  // Authentic Nintendo WBB CoP Formulas
   const copX = (BOARD_WIDTH_MM / 2) * ((rightSum - leftSum) / total);
   const copY = (BOARD_LENGTH_MM / 2) * ((topSum - bottomSum) / total);
 
-  // Normalized -1.0 to 1.0
   const normX = Math.max(-1.0, Math.min(1.0, copX / (BOARD_WIDTH_MM / 2)));
   const normY = Math.max(-1.0, Math.min(1.0, copY / (BOARD_LENGTH_MM / 2)));
 

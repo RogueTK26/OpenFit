@@ -1,9 +1,20 @@
+/*
+ * Module: hardwareManager.ts | Role: Coordinates WebHID, Web Bluetooth, and 50Hz simulator telemetry subscriptions.
+ * Constraints: Handles browser capability checks and unexpected disconnect events cleanly; never mocks real devices as live.
+ */
+
 import {
   BOARD_LENGTH_MM,
   BOARD_WIDTH_MM,
   DEFAULT_CALIBRATION,
   calculateCornerMasses,
 } from './balanceBoardMath';
+import {
+  generateSimulatedAmazfitFrame,
+  generateSimulatedBalanceFrame,
+  generateSimulatedEAActiveFrame,
+  generateSimulatedRenphoFrame,
+} from './hardwareSimulator';
 import {
   AmazfitTelemetry,
   BalanceBoardTelemetry,
@@ -13,39 +24,30 @@ import {
 } from '../types/fitness';
 
 export class HardwareManager {
-  // HID device for Wii Balance Board
   private hidDevice: any = null;
-
-  // Bluetooth devices
   private hrmDevice: any = null;
   private scaleDevice: any = null;
 
-  // Simulated control variables (user-adjustable via UI)
   public simTargetWeightKg = 68.5;
-  public simTargetBalanceX = 0.0; // -1 (full left) to +1 (full right)
-  public simTargetBalanceY = 0.0; // -1 (full back) to +1 (full front)
-  public simWobbleAmount = 0.04; // Natural involuntary postural tremor
-  public simHeartRateTarget = 74; // BPM
+  public simTargetBalanceX = 0.0;
+  public simTargetBalanceY = 0.0;
+  public simWobbleAmount = 0.04;
+  public simHeartRateTarget = 74;
   public simExerciseMode = false;
 
-  // Listeners
   private balanceListeners: Array<(telemetry: BalanceBoardTelemetry) => void> = [];
   private amazfitListeners: Array<(telemetry: AmazfitTelemetry) => void> = [];
   private renphoListeners: Array<(telemetry: RenphoScaleTelemetry) => void> = [];
   private eaActiveListeners: Array<(telemetry: EASportsActiveTelemetry) => void> = [];
 
-  // Internal simulation state
   private simTime = 0;
-  private simIntervalId: any = null;
+  private simIntervalId: ReturnType<typeof setInterval> | null = null;
   private rawPacketBuffer: number[] = [0x32, 0x00, 0x00, 0x08, 0x22, 0x08, 0x44, 0x07, 0xfa, 0x08, 0x18];
 
   constructor() {
     this.startSimulationLoop();
   }
 
-  // -------------------------------------------------------------
-  // Subscription handlers
-  // -------------------------------------------------------------
   public onBalanceUpdate(cb: (t: BalanceBoardTelemetry) => void): () => void {
     this.balanceListeners.push(cb);
     return () => {
@@ -78,9 +80,12 @@ export class HardwareManager {
     return [...this.rawPacketBuffer];
   }
 
-  // -------------------------------------------------------------
-  // WebHID: Wii Balance Board
-  // -------------------------------------------------------------
+  // [L1 Advanced] WHY: Browsers restrict HID access to Chromium WebHID and require explicit user-gesture pairing + disconnect cleanup.
+  // [L2 Intermediate] Opens a Nintendo RVL-WBC-01 WebHID device, activates Report 0x32 streaming, and falls back gracefully if unsupported.
+  // [L3 Basic] This method asks the browser for permission to talk to a real Bluetooth Wii Balance Board.
+  // Once paired, it tells the board to start sending continuous 50Hz weight data (mode 0x32) and turns on the front LED,
+  // while listening for disconnect events so the app safely returns to simulator mode if the board powers off.
+  // [OS SPECIFIC] WebHID is supported in Chromium-based browsers on desktop Linux, ChromeOS, macOS, and Windows, but not standard iOS/Android WebViews.
   public async connectWiiBalanceBoard(): Promise<{ success: boolean; message: string }> {
     if (typeof navigator === 'undefined' || !('hid' in navigator)) {
       return {
@@ -90,11 +95,10 @@ export class HardwareManager {
     }
 
     try {
-      // Request device with Nintendo Vendor ID (0x057e) or allow generic user selection
       const devices = await (navigator as any).hid.requestDevice({
         filters: [
-          { vendorId: 0x057e, productId: 0x0306 }, // Wiimote / Balance Board
-          { vendorId: 0x057e }, // All Nintendo Bluetooth peripherals
+          { vendorId: 0x057e, productId: 0x0306 },
+          { vendorId: 0x057e },
         ],
       });
 
@@ -117,11 +121,8 @@ export class HardwareManager {
         });
       }
 
-      // Request continuous reporting mode 0x32 (buttons + 8 extension bytes)
       try {
-        // Report 0x12: Data reporting mode (Continuous report 0x32)
         await this.hidDevice.sendReport(0x12, new Uint8Array([0x00, 0x32]));
-        // Set LED (Report 0x11)
         await this.hidDevice.sendReport(0x11, new Uint8Array([0x10]));
       } catch (cmdErr) {
         console.warn('Initial WBB command handshake note:', cmdErr);
@@ -150,41 +151,34 @@ export class HardwareManager {
     const { reportId, data } = event;
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 
-    // If report is 0x32 or 0x34
-    if (reportId === 0x32 || reportId === 0x34) {
-      // Extension bytes start at byte offset 2 for 0x32
-      if (view.byteLength >= 10) {
-        const rawTR = view.getUint16(2, false);
-        const rawBR = view.getUint16(4, false);
-        const rawTL = view.getUint16(6, false);
-        const rawBL = view.getUint16(8, false);
+    if ((reportId === 0x32 || reportId === 0x34) && view.byteLength >= 10) {
+      const rawTR = view.getUint16(2, false);
+      const rawBR = view.getUint16(4, false);
+      const rawTL = view.getUint16(6, false);
+      const rawBL = view.getUint16(8, false);
 
-        this.rawPacketBuffer = [
-          reportId,
-          view.getUint8(0),
-          view.getUint8(1),
-          view.getUint8(2),
-          view.getUint8(3),
-          view.getUint8(4),
-          view.getUint8(5),
-          view.getUint8(6),
-          view.getUint8(7),
-          view.getUint8(8),
-          view.getUint8(9),
-        ];
+      this.rawPacketBuffer = [
+        reportId,
+        view.getUint8(0),
+        view.getUint8(1),
+        view.getUint8(2),
+        view.getUint8(3),
+        view.getUint8(4),
+        view.getUint8(5),
+        view.getUint8(6),
+        view.getUint8(7),
+        view.getUint8(8),
+        view.getUint8(9),
+      ];
 
-        this.dispatchBalanceTelemetry(
-          { topLeft: rawTL, topRight: rawTR, bottomLeft: rawBL, bottomRight: rawBR },
-          false,
-          this.hidDevice?.productName || 'Nintendo RVL-WBC-01'
-        );
-      }
+      this.dispatchBalanceTelemetry(
+        { topLeft: rawTL, topRight: rawTR, bottomLeft: rawBL, bottomRight: rawBR },
+        false,
+        this.hidDevice?.productName || 'Nintendo RVL-WBC-01'
+      );
     }
   }
 
-  // -------------------------------------------------------------
-  // Web Bluetooth: Amazfit Balance 2 (Standard Heart Rate 0x180D)
-  // -------------------------------------------------------------
   public async connectAmazfit(): Promise<{ success: boolean; message: string }> {
     if (typeof navigator === 'undefined' || !('bluetooth' in navigator)) {
       return {
@@ -214,13 +208,7 @@ export class HardwareManager {
       characteristic.addEventListener('characteristicvaluechanged', (event: any) => {
         const val = event.target.value;
         const flags = val.getUint8(0);
-        let hr = 0;
-        if ((flags & 0x01) === 0) {
-          hr = val.getUint8(1);
-        } else {
-          hr = val.getUint16(1, true);
-        }
-
+        const hr = (flags & 0x01) === 0 ? val.getUint8(1) : val.getUint16(1, true);
         this.dispatchAmazfitTelemetry(hr, false, device.name || 'Amazfit Balance 2');
       });
 
@@ -244,9 +232,6 @@ export class HardwareManager {
     }
   }
 
-  // -------------------------------------------------------------
-  // Web Bluetooth: Renpho Scale (Weight Scale 0x181D / 0xFFF0)
-  // -------------------------------------------------------------
   public async connectRenphoScale(): Promise<{ success: boolean; message: string }> {
     if (typeof navigator === 'undefined' || !('bluetooth' in navigator)) {
       return {
@@ -292,173 +277,44 @@ export class HardwareManager {
     }
   }
 
-  // -------------------------------------------------------------
-  // Simulation Loop
-  // -------------------------------------------------------------
   private startSimulationLoop() {
     if (this.simIntervalId) return;
 
-    // Run at ~50Hz (20ms interval), matching official Wii Balance Board poll rate
+    // 50Hz (20ms interval) matching official Wii Balance Board poll cadence
     this.simIntervalId = setInterval(() => {
       this.simTime += 0.02;
+      const simParams = {
+        targetWeightKg: this.simTargetWeightKg,
+        targetBalanceX: this.simTargetBalanceX,
+        targetBalanceY: this.simTargetBalanceY,
+        wobbleAmount: this.simWobbleAmount,
+        heartRateTarget: this.simHeartRateTarget,
+        exerciseMode: this.simExerciseMode,
+      };
 
-      // Only simulate balance if hardware is not connected
       if (!this.hidDevice) {
-        this.stepSimulatedBalance();
+        const { raw, packet } = generateSimulatedBalanceFrame(this.simTime, simParams);
+        this.rawPacketBuffer = packet;
+        this.dispatchBalanceTelemetry(raw, true, 'Wii Balance Board (Simulated 50Hz)');
       }
 
-      // Simulate wearables
       if (!this.hrmDevice) {
-        this.stepSimulatedAmazfit();
+        const frame = generateSimulatedAmazfitFrame(this.simTime, simParams);
+        for (const listener of this.amazfitListeners) {
+          listener(frame);
+        }
       }
 
-      // Keep BIA scale simulation running honestly until live GATT decoding is attached
-      this.stepSimulatedRenpho();
+      const renphoFrame = generateSimulatedRenphoFrame(this.simTargetWeightKg);
+      for (const listener of this.renphoListeners) {
+        listener(renphoFrame);
+      }
 
-      this.stepSimulatedEAActive();
+      const eaFrame = generateSimulatedEAActiveFrame(this.simTime, this.simExerciseMode);
+      for (const listener of this.eaActiveListeners) {
+        listener(eaFrame);
+      }
     }, 20);
-  }
-
-  private stepSimulatedBalance() {
-    const t = this.simTime;
-
-    // Physiological micro-sway: combination of respiratory (0.3Hz) and tremor (1.0-1.5Hz) oscillations
-    const swayNoiseX =
-      Math.sin(t * 1.8) * 0.015 +
-      Math.sin(t * 4.2) * 0.008 +
-      (Math.random() - 0.5) * 0.005;
-    const swayNoiseY =
-      Math.cos(t * 1.2) * 0.012 +
-      Math.cos(t * 3.6) * 0.007 +
-      (Math.random() - 0.5) * 0.005;
-
-    const currentX = Math.max(-0.95, Math.min(0.95, this.simTargetBalanceX + swayNoiseX * (this.simWobbleAmount / 0.04)));
-    const currentY = Math.max(-0.95, Math.min(0.95, this.simTargetBalanceY + swayNoiseY * (this.simWobbleAmount / 0.04)));
-
-    // Weight distribution factors:
-    // left = (1 - currentX)/2, right = (1 + currentX)/2
-    // back = (1 - currentY)/2, front = (1 + currentY)/2
-    const leftRatio = (1 - currentX) * 0.5;
-    const rightRatio = (1 + currentX) * 0.5;
-    const frontRatio = (1 + currentY) * 0.5;
-    const backRatio = (1 - currentY) * 0.5;
-
-    const baseMass = this.simTargetWeightKg;
-    const massTL = baseMass * leftRatio * frontRatio;
-    const massTR = baseMass * rightRatio * frontRatio;
-    const massBL = baseMass * leftRatio * backRatio;
-    const massBR = baseMass * rightRatio * backRatio;
-
-    // Invert piecewise formula to generate realistic raw 16-bit ADC ticks
-    const cal = DEFAULT_CALIBRATION;
-    const rawTL = this.massToRawTicks(massTL, cal.topLeft);
-    const rawTR = this.massToRawTicks(massTR, cal.topRight);
-    const rawBL = this.massToRawTicks(massBL, cal.bottomLeft);
-    const rawBR = this.massToRawTicks(massBR, cal.bottomRight);
-
-    // Update raw mock packet
-    this.rawPacketBuffer = [
-      0x32,
-      0x00,
-      0x00,
-      (rawTR >> 8) & 0xff,
-      rawTR & 0xff,
-      (rawBR >> 8) & 0xff,
-      rawBR & 0xff,
-      (rawTL >> 8) & 0xff,
-      rawTL & 0xff,
-      (rawBL >> 8) & 0xff,
-      rawBL & 0xff,
-    ];
-
-    this.dispatchBalanceTelemetry(
-      { topLeft: rawTL, topRight: rawTR, bottomLeft: rawBL, bottomRight: rawBR },
-      true,
-      'Wii Balance Board (Simulated 50Hz)'
-    );
-  }
-
-  private massToRawTicks(mass: number, cal: { c0: number; c17: number; c34: number }): number {
-    if (mass <= 0) return cal.c0;
-    if (mass <= 17.0) {
-      return Math.round(cal.c0 + (mass / 17.0) * (cal.c17 - cal.c0));
-    }
-    return Math.round(cal.c17 + ((mass - 17.0) / 17.0) * (cal.c34 - cal.c17));
-  }
-
-  private stepSimulatedAmazfit() {
-    const t = this.simTime;
-    const target = this.simExerciseMode ? 138 : this.simHeartRateTarget;
-    // Heart rate variability (sinus arrhythmia)
-    const hrv = Math.sin(t * 0.4) * 2.5 + (Math.random() - 0.5) * 1.5;
-    const currentHr = Math.round(target + hrv);
-
-    const cadence = this.simExerciseMode ? 162 + Math.round(Math.sin(t * 2) * 5) : 0;
-    const steps = Math.floor(6420 + (this.simExerciseMode ? t * 2.8 : 0));
-
-    for (const listener of this.amazfitListeners) {
-      listener({
-        heartRateBpm: Math.max(50, Math.min(200, currentHr)),
-        cadenceRpm: cadence,
-        stepCount: steps,
-        stressScore: this.simExerciseMode ? 68 : 24,
-        vo2Max: 48.2,
-        batteryLevel: 88,
-        isConnected: true,
-        isSimulated: true,
-        deviceName: 'Amazfit Balance 2 (BLE Sim)',
-      });
-    }
-  }
-
-  private stepSimulatedRenpho() {
-    const weight = this.simTargetWeightKg;
-    const bodyFatPercent = 16.8;
-    const muscleMassKg = Math.round(weight * 0.42 * 10) / 10;
-    const waterPercent = 59.2;
-    const visceralFat = 4;
-    const boneMassKg = 3.2;
-
-    for (const listener of this.renphoListeners) {
-      listener({
-        weightKg: weight,
-        bodyFatPercent,
-        muscleMassKg,
-        skeletalMusclePercent: 37.4,
-        waterPercent,
-        visceralFatRating: visceralFat,
-        boneMassKg,
-        bmrKcal: 1640,
-        metabolicAge: 24,
-        dualImpedance50kHz: 498.2,
-        dualImpedance250kHz: 442.8,
-        isConnected: true,
-        isSimulated: true,
-        deviceName: 'Renpho MorphoScan Nova (BIA Sim)',
-      });
-    }
-  }
-
-  private stepSimulatedEAActive() {
-    const t = this.simTime;
-    // Accelerometer squat oscillation if exercising
-    const accelY = this.simExerciseMode ? Math.sin(t * 1.5) * 1.2 : 0.05;
-    const squatDepth = this.simExerciseMode ? Math.max(0, Math.round((Math.sin(t * 1.5) + 1) * 48)) : 0;
-    const repCount = this.simExerciseMode ? Math.floor(t / 4.18) : 12;
-
-    for (const listener of this.eaActiveListeners) {
-      listener({
-        accelX: 0.02 + (Math.random() - 0.5) * 0.02,
-        accelY,
-        accelZ: 0.98 + (Math.random() - 0.5) * 0.03,
-        squatDepthPercent: squatDepth,
-        repCount,
-        tempoRhythm: this.simExerciseMode ? 'Optimal (1.2s cadence)' : 'Ready for Exercise',
-        isConnected: true,
-        isSimulated: true,
-        deviceName: 'EA Sports Active Strap (Sim)',
-      });
-    }
   }
 
   private dispatchBalanceTelemetry(raw: StrainGaugeReadings, isSimulated: boolean, deviceName: string) {
@@ -539,5 +395,4 @@ export class HardwareManager {
   }
 }
 
-// Global singleton instance
 export const hardwareManager = new HardwareManager();

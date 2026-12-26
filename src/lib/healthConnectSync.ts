@@ -1,11 +1,22 @@
+/*
+ * Module: healthConnectSync.ts | Role: Manages Android Health Connect WeightRecord bridge writes and local sync queue.
+ * Constraints: Standard browsers cannot write directly to Android Health Connect; stages locally unless OpenFitAndroidBridge is present.
+ */
+
 import {
   HealthConnectDeviceSource,
   HealthConnectSettings,
   HealthConnectWeightRecord,
 } from '../types/fitness';
+import {
+  buildHealthConnectCsvContent,
+  buildHealthConnectJsonPayload,
+  isValidHealthConnectWeightRecord,
+  triggerFileDownload,
+} from './healthConnectExport';
 
-const QUEUE_STORAGE_KEY = 'openfit_health_connect_weight_queue_v1';
-const SETTINGS_STORAGE_KEY = 'openfit_health_connect_settings_v1';
+export const QUEUE_STORAGE_KEY = 'openfit_health_connect_weight_queue_v1';
+export const SETTINGS_STORAGE_KEY = 'openfit_health_connect_settings_v1';
 
 const DEFAULT_SETTINGS: HealthConnectSettings = {
   autoSyncAfterBodyTest: false,
@@ -13,16 +24,11 @@ const DEFAULT_SETTINGS: HealthConnectSettings = {
   allowSimulatedTestSync: false,
 };
 
-/**
- * Optional native Android WebView / Capacitor bridge contract.
- * Implemented in Kotlin via @JavascriptInterface("OpenFitAndroidBridge")
- * when OpenFit runs inside an Android host with androidx.health.connect.
- */
 interface OpenFitAndroidHealthBridge {
   isHealthConnectAvailable?: () => boolean;
   hasWeightWritePermission?: () => boolean;
   requestWeightWritePermission?: () => boolean;
-  insertWeightRecord?: (payloadJson: string) => string; // Returns JSON: { success, recordId?, error? }
+  insertWeightRecord?: (payloadJson: string) => string;
 }
 
 declare global {
@@ -46,7 +52,6 @@ export interface WeightSyncOutcome {
 }
 
 type SyncChangeListener = () => void;
-
 const listeners = new Set<SyncChangeListener>();
 
 function notifyListeners() {
@@ -62,9 +67,6 @@ export function subscribeHealthConnectChanges(listener: SyncChangeListener): () 
   };
 }
 
-/**
- * Formats the local system timezone offset into ISO-8601 ZoneOffset format (e.g. "-08:00", "+05:30").
- */
 export function getLocalZoneOffset(date: Date = new Date()): string {
   const offsetMinutes = -date.getTimezoneOffset();
   const sign = offsetMinutes >= 0 ? '+' : '-';
@@ -74,10 +76,6 @@ export function getLocalZoneOffset(date: Date = new Date()): string {
   return `${sign}${hours}:${mins}`;
 }
 
-/**
- * Inspects runtime environment honestly. Standard web browsers cannot write directly
- * to Android Health Connect; direct writes require the native Android host bridge.
- */
 export function getHealthConnectEnvironment(): HealthConnectEnvironment {
   if (typeof window === 'undefined') {
     return {
@@ -149,12 +147,12 @@ export function loadHealthConnectSettings(): HealthConnectSettings {
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw);
     return {
-      autoSyncAfterBodyTest: Boolean(parsed.autoSyncAfterBodyTest),
+      autoSyncAfterBodyTest: Boolean(parsed?.autoSyncAfterBodyTest),
       preferredSource:
-        parsed.preferredSource === 'renpho_morphoscan_nova'
+        parsed?.preferredSource === 'renpho_morphoscan_nova'
           ? 'renpho_morphoscan_nova'
           : 'wii_balance_board',
-      allowSimulatedTestSync: Boolean(parsed.allowSimulatedTestSync),
+      allowSimulatedTestSync: Boolean(parsed?.allowSimulatedTestSync),
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -180,22 +178,17 @@ export function loadHealthConnectQueue(): HealthConnectWeightRecord[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is HealthConnectWeightRecord =>
-        item &&
-        typeof item.clientRecordId === 'string' &&
-        typeof item.weightKg === 'number' &&
-        Number.isFinite(item.weightKg)
-    );
+    return parsed.filter(isValidHealthConnectWeightRecord);
   } catch {
     return [];
   }
 }
 
-function persistHealthConnectQueue(records: HealthConnectWeightRecord[]) {
+export function persistHealthConnectQueue(records: HealthConnectWeightRecord[]) {
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(records.slice(0, 100)));
+      const valid = records.filter(isValidHealthConnectWeightRecord).slice(0, 100);
+      window.localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(valid));
     } catch {
       // Ignore storage quota errors gracefully
     }
@@ -209,30 +202,21 @@ function getDeviceMetadata(source: HealthConnectDeviceSource): {
   recordingMethod: 'auto_recorded' | 'manual_entry';
 } {
   if (source === 'wii_balance_board') {
-    return {
-      manufacturer: 'Nintendo',
-      model: 'RVL-WBC-01',
-      recordingMethod: 'auto_recorded',
-    };
+    return { manufacturer: 'Nintendo', model: 'RVL-WBC-01', recordingMethod: 'auto_recorded' };
   }
   if (source === 'renpho_morphoscan_nova') {
-    return {
-      manufacturer: 'Renpho',
-      model: 'MorphoScan Nova',
-      recordingMethod: 'auto_recorded',
-    };
+    return { manufacturer: 'Renpho', model: 'MorphoScan Nova', recordingMethod: 'auto_recorded' };
   }
-  return {
-    manufacturer: 'OpenFit',
-    model: 'Manual Weight Entry',
-    recordingMethod: 'manual_entry',
-  };
+  return { manufacturer: 'OpenFit', model: 'Manual Weight Entry', recordingMethod: 'manual_entry' };
 }
 
-/**
- * Syncs a weight measurement directly to Android Health Connect when the native Android
- * bridge is present, or queues a schema-compliant WeightRecord locally in browser mode.
- */
+// [L1 Advanced] WHY: Dual-mode persistence prevents simulated test runs from polluting real Android Health Connect records.
+// [L2 Intermediate] Validates weight bounds and simulation policy, constructs an ISO-stamped WeightRecord, and routes to Android bridge or local queue.
+// [L3 Basic] This function prepares a weight measurement for Android Health Connect. First it checks that the weight
+// is realistic (10 to 300 kg) and refuses simulated weights unless the user explicitly allowed test records.
+// If the app is running inside the Android host app, it writes the weight directly; otherwise it saves it in the browser queue.
+// [EDGE CASE] Non-finite numbers or weights outside 10-300 kg return early without touching localStorage or the Android bridge.
+// [OS SPECIFIC] Android Health Connect requires both UTC instant time and the local ZoneOffset string (e.g. -08:00).
 export function syncWeightToHealthConnect(params: {
   weightKg: number;
   source: HealthConnectDeviceSource;
@@ -282,7 +266,6 @@ export function syncWeightToHealthConnect(params: {
 
   const env = getHealthConnectEnvironment();
 
-  // Direct write path when running inside Android WebView / Capacitor host
   if (env.mode === 'android_bridge' && window.OpenFitAndroidBridge?.insertWeightRecord) {
     if (!env.healthConnectAvailable) {
       return {
@@ -335,7 +318,6 @@ export function syncWeightToHealthConnect(params: {
     }
   }
 
-  // Standard web browser path: queue locally for Android companion import / export
   const queue = loadHealthConnectQueue();
   persistHealthConnectQueue([record, ...queue]);
 
@@ -348,9 +330,6 @@ export function syncWeightToHealthConnect(params: {
   };
 }
 
-/**
- * Attempts to flush all locally queued records through the Android bridge when available.
- */
 export function flushQueuedWeightsToAndroidBridge(): {
   syncedCount: number;
   failedCount: number;
@@ -409,43 +388,13 @@ export function clearHealthConnectQueue() {
   persistHealthConnectQueue([]);
 }
 
-/**
- * Builds a structured Android Health Connect WeightRecord export bundle (zero PII).
- */
 export function exportHealthConnectQueueJson(): { count: number; message: string } {
   const queue = loadHealthConnectQueue();
   if (queue.length === 0) {
     return { count: 0, message: 'No queued weight records to export.' };
   }
 
-  const payload = {
-    schema: 'androidx.health.connect.client.records.WeightRecord',
-    schemaVersion: '1.0',
-    exportedAt: new Date().toISOString(),
-    records: queue.map((r) => ({
-      clientRecordId: r.clientRecordId,
-      clientRecordVersion: r.clientRecordVersion,
-      time: r.time,
-      zoneOffset: r.zoneOffset,
-      weight: {
-        inKilograms: r.weightKg,
-        inPounds: r.weightLbs,
-      },
-      metadata: {
-        recordingMethod:
-          r.recordingMethod === 'auto_recorded'
-            ? 'RECORDING_METHOD_AUTOMATICALLY_RECORDED'
-            : 'RECORDING_METHOD_MANUAL_ENTRY',
-        device: {
-          type: 'TYPE_SCALE',
-          manufacturer: r.manufacturer,
-          model: r.model,
-        },
-        simulatedData: r.isSimulated,
-      },
-    })),
-  };
-
+  const payload = buildHealthConnectJsonPayload(queue);
   triggerFileDownload(
     JSON.stringify(payload, null, 2),
     `openfit-health-connect-weights-${new Date().toISOString().slice(0, 10)}.json`,
@@ -469,38 +418,9 @@ export function exportHealthConnectQueueCsv(): { count: number; message: string 
     return { count: 0, message: 'No queued weight records to export.' };
   }
 
-  const header = [
-    'clientRecordId',
-    'time',
-    'zoneOffset',
-    'weightKg',
-    'weightLbs',
-    'manufacturer',
-    'model',
-    'recordingMethod',
-    'isSimulated',
-    'status',
-  ].join(',');
-
-  const rows = queue.map((r) =>
-    [
-      r.clientRecordId,
-      r.time,
-      r.zoneOffset,
-      r.weightKg.toFixed(2),
-      r.weightLbs.toFixed(1),
-      r.manufacturer,
-      r.model,
-      r.recordingMethod,
-      String(r.isSimulated),
-      r.status,
-    ]
-      .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
-      .join(',')
-  );
-
+  const csv = buildHealthConnectCsvContent(queue);
   triggerFileDownload(
-    [header, ...rows].join('\n'),
+    csv,
     `openfit-health-connect-weights-${new Date().toISOString().slice(0, 10)}.csv`,
     'text/csv;charset=utf-8'
   );
@@ -514,17 +434,4 @@ export function exportHealthConnectQueueCsv(): { count: number; message: string 
     count: queue.length,
     message: `Exported ${queue.length} WeightRecord(s) as CSV.`,
   };
-}
-
-function triggerFileDownload(content: string, filename: string, mimeType: string) {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return;
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
 }

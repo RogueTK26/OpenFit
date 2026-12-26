@@ -5,6 +5,8 @@ import { Minigames } from './components/Minigames';
 import { DeviceHub } from './components/DeviceHub';
 import { NativeRoadmap } from './components/NativeRoadmap';
 import { ProtocolLab } from './components/ProtocolLab';
+import { AboutSupportModal } from './components/AboutSupportModal';
+import { STUDIO_CONFIG } from './config/studio';
 import { hardwareManager } from './lib/hardwareManager';
 import {
   BalanceBoardTelemetry,
@@ -15,6 +17,7 @@ import {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<'test' | 'minigames' | 'devices' | 'roadmap' | 'protocol'>('test');
+  const [isSupportOpen, setIsSupportOpen] = useState(false);
   const [isDark, setIsDark] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       return window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -122,6 +125,7 @@ export default function App() {
         setActiveTab={setActiveTab}
         isDark={isDark}
         toggleTheme={toggleTheme}
+        onOpenSupport={() => setIsSupportOpen(true)}
       />
 
       {/* Main Viewport */}
@@ -164,23 +168,30 @@ export default function App() {
       {/* Clean Unboxed Footer */}
       <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-6 text-xs text-slate-500 dark:text-slate-400">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-slate-700 dark:text-slate-300">OpenFit</span>
+          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">
+              {STUDIO_CONFIG.appName}
+            </span>
             <span aria-hidden="true">·</span>
-            <span>Wii Fit, Wii Fit+ & Wii Fit U Porting Architecture</span>
+            <span>{STUDIO_CONFIG.studioName}</span>
             <span aria-hidden="true">·</span>
-            <span>Linux & Android Native Roadmap</span>
+            <span>Linux & Android Porting Architecture</span>
           </div>
 
           <div className="flex items-center gap-4">
             <span>Nintendo RVL-WBC-01</span>
             <span aria-hidden="true">/</span>
-            <span>WebHID & Web Bluetooth</span>
-            <span aria-hidden="true">/</span>
-            <span>Zepp OS BLE & BIA</span>
+            <button
+              onClick={() => setIsSupportOpen(true)}
+              className="text-cyan-600 dark:text-cyan-400 hover:underline font-medium cursor-pointer"
+            >
+              About, Support & Backup
+            </button>
           </div>
         </div>
       </footer>
+
+      <AboutSupportModal isOpen={isSupportOpen} onClose={() => setIsSupportOpen(false)} />
     </div>
   );
 }

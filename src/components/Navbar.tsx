@@ -1,11 +1,12 @@
 import React from 'react';
-import { Activity, Sun, Moon } from 'lucide-react';
+import { Activity, Info, Moon, Sun } from 'lucide-react';
 
 interface NavbarProps {
   activeTab: 'test' | 'minigames' | 'devices' | 'roadmap' | 'protocol';
   setActiveTab: (tab: 'test' | 'minigames' | 'devices' | 'roadmap' | 'protocol') => void;
   isDark: boolean;
   toggleTheme: () => void;
+  onOpenSupport: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -13,6 +14,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   setActiveTab,
   isDark,
   toggleTheme,
+  onOpenSupport,
 }) => {
   return (
     <header className="sticky top-0 z-40 w-full border-b border-slate-200 bg-white/90 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90 transition-colors">
@@ -81,12 +83,19 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
         </nav>
 
-        {/* Zone 3: 1 primary action / controls */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Zone 3: Controls */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={onOpenSupport}
+            className="flex h-9 items-center gap-1.5 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Info className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Support & Backup</span>
+          </button>
           <button
             onClick={toggleTheme}
             aria-label="Toggle visual theme"
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0"
           >
             {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>

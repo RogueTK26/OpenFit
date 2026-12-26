@@ -1,3 +1,8 @@
+/*
+ * Module: NativeRoadmap.tsx | Role: Displays Linux/Android native driver blueprints and hardware feasibility matrix.
+ * Constraints: Imports code snippets from src/data/nativeSnippets.ts to keep component well under 500 lines.
+ */
+
 import React, { useState } from 'react';
 import {
   Terminal,
@@ -7,6 +12,11 @@ import {
   Layers,
   Zap,
 } from 'lucide-react';
+import {
+  ANDROID_KOTLIN_CODE,
+  HEALTH_CONNECT_WEIGHT_CODE,
+  LINUX_RUST_CODE,
+} from '../data/nativeSnippets';
 
 export const NativeRoadmap: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'linux' | 'android' | 'wearables' | 'matrix'>('linux');
@@ -18,200 +28,8 @@ export const NativeRoadmap: React.FC = () => {
     setTimeout(() => setCopiedIndex(null), 2000);
   };
 
-  const linuxRustCode = `// Linux Rust Native Ingestion (using hidapi / hidraw)
-use hidapi::{HidApi, HidDevice};
-
-const VENDOR_ID: u16 = 0x057e;  // Nintendo
-const PRODUCT_ID: u16 = 0x0306; // Wiimote / Balance Board
-
-struct BalanceBoard {
-    device: HidDevice,
-    c0: [f32; 4],
-    c17: [f32; 4],
-    c34: [f32; 4],
-}
-
-impl BalanceBoard {
-    pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let api = HidApi::new()?;
-        let device = api.open(VENDOR_ID, PRODUCT_ID)?;
-
-        // Request continuous Report 0x32 (Core buttons + 8 extension bytes)
-        // Report 0x12: Data Reporting Mode
-        device.write(&[0x12, 0x00, 0x32])?;
-
-        // Read EEPROM 0x0020 (Calibration constants)
-        // ... Load c0, c17, c34 for TL, TR, BL, BR ...
-
-        Ok(BalanceBoard { device, c0: [440.0; 4], c17: [2050.0; 4], c34: [3620.0; 4] })
-    }
-
-    pub fn read_packet(&mut self) -> Result<(f32, f32, f32), Box<dyn std::error::Error>> {
-        let mut buf = [0u8; 32];
-        let bytes_read = self.device.read(&mut buf)?;
-        if bytes_read >= 11 && buf[0] == 0x32 {
-            // Big-endian 16-bit raw strain gauge values
-            let raw_tr = u16::from_be_bytes([buf[3], buf[4]]) as f32;
-            let raw_br = u16::from_be_bytes([buf[5], buf[6]]) as f32;
-            let raw_tl = u16::from_be_bytes([buf[7], buf[8]]) as f32;
-            let raw_bl = u16::from_be_bytes([buf[9], buf[10]]) as f32;
-
-            // Apply authentic Nintendo 3-point piecewise linear calibration
-            let m_tr = Self::calc_mass(raw_tr, self.c0[1], self.c17[1], self.c34[1]);
-            let m_br = Self::calc_mass(raw_br, self.c0[3], self.c17[3], self.c34[3]);
-            let m_tl = Self::calc_mass(raw_tl, self.c0[0], self.c17[0], self.c34[0]);
-            let m_bl = Self::calc_mass(raw_bl, self.c0[2], self.c17[2], self.c34[2]);
-
-            let total_mass = m_tr + m_br + m_tl + m_bl;
-            // CoP in mm (Board is 433mm wide by 238mm high)
-            let cop_x = (433.0 / 2.0) * ((m_tr + m_br) - (m_tl + m_bl)) / total_mass;
-            let cop_y = (238.0 / 2.0) * ((m_tl + m_tr) - (m_bl + m_br)) / total_mass;
-
-            return Ok((total_mass, cop_x, cop_y));
-        }
-        Ok((0.0, 0.0, 0.0))
-    }
-
-    fn calc_mass(raw: f32, c0: f32, c17: f32, c34: f32) -> f32 {
-        if raw <= c0 { 0.0 }
-        else if raw <= c17 { 17.0 * (raw - c0) / (c17 - c0) }
-        else { 17.0 + 17.0 * (raw - c17) / (c34 - c17) }
-    }
-}`;
-
-  const androidKotlinCode = `// Android Kotlin Native Driver (Bluetooth L2CAP / HID Host)
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothSocket
-import java.util.UUID
-
-class WiiBalanceBoard(private val device: BluetoothDevice) {
-    private var controlSocket: BluetoothSocket? = null
-    private var interruptSocket: BluetoothSocket? = null
-
-    // L2CAP Protocol Service Multiplexers (PSM)
-    // PSM 0x11 = HID Control, PSM 0x13 = HID Interrupt
-    fun connect() {
-        // Reflection to invoke createL2capSocket or using BluetoothHidHost API (Android 9+)
-        val createL2capMethod = device.javaClass.getMethod("createL2capSocket", Int::class.javaPrimitiveType)
-        controlSocket = createL2capMethod.invoke(device, 0x11) as BluetoothSocket
-        interruptSocket = createL2capMethod.invoke(device, 0x13) as BluetoothSocket
-
-        controlSocket?.connect()
-        interruptSocket?.connect()
-
-        // Send Report Mode 0x12 -> continuous 0x32 streaming
-        val outStream = interruptSocket?.outputStream
-        outStream?.write(byteArrayOf(0xa2.toByte(), 0x12, 0x00, 0x32))
-
-        // Start listening thread on interrupt stream
-        Thread {
-            val inStream = interruptSocket?.inputStream
-            val buffer = ByteArray(32)
-            while (true) {
-                val bytes = inStream?.read(buffer) ?: break
-                if (bytes >= 11 && buffer[1] == 0x32.toByte()) {
-                    parseReport0x32(buffer)
-                }
-            }
-        }.start()
-    }
-
-    private fun parseReport0x32(data: ByteArray) {
-        val rawTR = ((data[4].toInt() and 0xFF) shl 8) or (data[5].toInt() and 0xFF)
-        val rawBR = ((data[6].toInt() and 0xFF) shl 8) or (data[7].toInt() and 0xFF)
-        val rawTL = ((data[8].toInt() and 0xFF) shl 8) or (data[9].toInt() and 0xFF)
-        val rawBL = ((data[10].toInt() and 0xFF) shl 8) or (data[11].toInt() and 0xFF)
-        // Dispatches to Jetpack Compose UI state
-    }
-}`;
-
-  const healthConnectWeightCode = `// Android Kotlin: Health Connect WeightRecord Sync & WebView Bridge
-// AndroidManifest.xml:
-//   <uses-permission android:name="android.permission.health.WRITE_WEIGHT" />
-//   <uses-permission android:name="android.permission.health.READ_WEIGHT" />
-import android.content.Context
-import android.webkit.JavascriptInterface
-import androidx.health.connect.client.HealthConnectClient
-import androidx.health.connect.client.permission.HealthPermission
-import androidx.health.connect.client.records.WeightRecord
-import androidx.health.connect.client.records.metadata.Device
-import androidx.health.connect.client.records.metadata.Metadata
-import androidx.health.connect.client.units.Mass
-import kotlinx.coroutines.runBlocking
-import org.json.JSONObject
-import java.time.Instant
-import java.time.ZoneOffset
-
-class HealthConnectWeightBridge(private val context: Context) {
-    private val client: HealthConnectClient by lazy {
-        HealthConnectClient.getOrCreate(context)
-    }
-
-    val requiredPermissions = setOf(
-        HealthPermission.getWritePermission(WeightRecord::class),
-        HealthPermission.getReadPermission(WeightRecord::class)
-    )
-
-    @JavascriptInterface
-    fun isHealthConnectAvailable(): Boolean {
-        return HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
-    }
-
-    @JavascriptInterface
-    fun hasWeightWritePermission(): Boolean = runBlocking {
-        val granted = client.permissionController.getGrantedPermissions()
-        granted.contains(HealthPermission.getWritePermission(WeightRecord::class))
-    }
-
-    @JavascriptInterface
-    fun insertWeightRecord(payloadJson: String): String = runBlocking {
-        try {
-            val json = JSONObject(payloadJson)
-            val weightKg = json.getDouble("weightKg")
-            val time = Instant.parse(json.getString("time"))
-            val zoneOffset = ZoneOffset.of(json.getString("zoneOffset"))
-            val clientRecordId = json.getString("clientRecordId")
-            val manufacturer = json.optString("manufacturer", "Nintendo")
-            val model = json.optString("model", "RVL-WBC-01")
-            val isManual = json.optString("recordingMethod") == "manual_entry"
-
-            val metadata = if (isManual) {
-                Metadata.manualEntry(
-                    clientRecordId = clientRecordId,
-                    clientRecordVersion = 1L
-                )
-            } else {
-                Metadata.autoRecorded(
-                    clientRecordId = clientRecordId,
-                    clientRecordVersion = 1L,
-                    device = Device(
-                        type = Device.TYPE_SCALE,
-                        manufacturer = manufacturer,
-                        model = model
-                    )
-                )
-            }
-
-            val record = WeightRecord(
-                weight = Mass.kilograms(weightKg),
-                time = time,
-                zoneOffset = zoneOffset,
-                metadata = metadata
-            )
-
-            val response = client.insertRecords(listOf(record))
-            val id = response.recordIdsList.firstOrNull().orEmpty()
-            JSONObject().put("success", true).put("recordId", id).toString()
-        } catch (e: Exception) {
-            JSONObject().put("success", false).put("error", e.message ?: "Insert failed").toString()
-        }
-    }
-}
-// Register on WebView: webView.addJavascriptInterface(HealthConnectWeightBridge(ctx), "OpenFitAndroidBridge")`;
-
   return (
     <div className="space-y-6">
-      {/* Title */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -222,7 +40,6 @@ class HealthConnectWeightBridge(private val context: Context) {
           </p>
         </div>
 
-        {/* Tab switch */}
         <div className="flex items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
           <button
             onClick={() => setActiveTab('linux')}
@@ -267,7 +84,6 @@ class HealthConnectWeightBridge(private val context: Context) {
         </div>
       </div>
 
-      {/* Linux Tab */}
       {activeTab === 'linux' && (
         <div className="space-y-6">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xs space-y-4">
@@ -307,12 +123,11 @@ class HealthConnectWeightBridge(private val context: Context) {
             </div>
           </div>
 
-          {/* Linux Rust Code Sample */}
           <div className="bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden shadow-xs">
             <div className="flex items-center justify-between px-5 py-3 border-b border-slate-800 bg-slate-900/60 text-xs font-mono text-slate-300">
               <span>wii_balance_board.rs (Rust hidapi / hidraw driver)</span>
               <button
-                onClick={() => copyToClipboard(linuxRustCode, 'linux')}
+                onClick={() => copyToClipboard(LINUX_RUST_CODE, 'linux')}
                 className="flex items-center gap-1.5 text-slate-400 hover:text-white transition-colors cursor-pointer"
               >
                 {copiedIndex === 'linux' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
@@ -320,13 +135,12 @@ class HealthConnectWeightBridge(private val context: Context) {
               </button>
             </div>
             <pre className="p-5 text-xs font-mono text-slate-300 overflow-x-auto leading-relaxed">
-              <code>{linuxRustCode}</code>
+              <code>{LINUX_RUST_CODE}</code>
             </pre>
           </div>
         </div>
       )}
 
-      {/* Android Tab */}
       {activeTab === 'android' && (
         <div className="space-y-6">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xs space-y-4">
@@ -359,12 +173,11 @@ class HealthConnectWeightBridge(private val context: Context) {
             </div>
           </div>
 
-          {/* Android Kotlin Code Sample */}
           <div className="bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden shadow-xs">
             <div className="flex items-center justify-between px-5 py-3 border-b border-slate-800 bg-slate-900/60 text-xs font-mono text-slate-300">
               <span>WiiBalanceBoard.kt (Android L2CAP socket driver)</span>
               <button
-                onClick={() => copyToClipboard(androidKotlinCode, 'android')}
+                onClick={() => copyToClipboard(ANDROID_KOTLIN_CODE, 'android')}
                 className="flex items-center gap-1.5 text-slate-400 hover:text-white transition-colors cursor-pointer"
               >
                 {copiedIndex === 'android' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
@@ -372,16 +185,15 @@ class HealthConnectWeightBridge(private val context: Context) {
               </button>
             </div>
             <pre className="p-5 text-xs font-mono text-slate-300 overflow-x-auto leading-relaxed">
-              <code>{androidKotlinCode}</code>
+              <code>{ANDROID_KOTLIN_CODE}</code>
             </pre>
           </div>
 
-          {/* Android Health Connect WeightRecord Bridge Sample */}
           <div className="bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden shadow-xs">
             <div className="flex items-center justify-between px-5 py-3 border-b border-slate-800 bg-slate-900/60 text-xs font-mono text-slate-300">
               <span>HealthConnectWeightBridge.kt (WeightRecord + WebView JavascriptInterface)</span>
               <button
-                onClick={() => copyToClipboard(healthConnectWeightCode, 'hc-android')}
+                onClick={() => copyToClipboard(HEALTH_CONNECT_WEIGHT_CODE, 'hc-android')}
                 className="flex items-center gap-1.5 text-slate-400 hover:text-white transition-colors cursor-pointer"
               >
                 {copiedIndex === 'hc-android' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
@@ -389,17 +201,15 @@ class HealthConnectWeightBridge(private val context: Context) {
               </button>
             </div>
             <pre className="p-5 text-xs font-mono text-slate-300 overflow-x-auto leading-relaxed">
-              <code>{healthConnectWeightCode}</code>
+              <code>{HEALTH_CONNECT_WEIGHT_CODE}</code>
             </pre>
           </div>
         </div>
       )}
 
-      {/* Wearables Tab */}
       {activeTab === 'wearables' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {/* Amazfit Balance 2 */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xs space-y-4">
               <h3 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Zap className="h-4 w-4 text-cyan-500" />
@@ -418,7 +228,6 @@ class HealthConnectWeightBridge(private val context: Context) {
               </ul>
             </div>
 
-            {/* Renpho Morphoscan Nova */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xs space-y-4">
               <h3 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Layers className="h-4 w-4 text-emerald-500" />
@@ -438,7 +247,6 @@ class HealthConnectWeightBridge(private val context: Context) {
             </div>
           </div>
 
-          {/* EA Sports Active */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xs space-y-3">
             <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
               EA Sports Active Straps & Monitors Reverse Engineering
@@ -458,12 +266,11 @@ class HealthConnectWeightBridge(private val context: Context) {
             </div>
           </div>
 
-          {/* Health Connect WeightRecord Kotlin Sample */}
           <div className="bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden shadow-xs">
             <div className="flex items-center justify-between px-5 py-3 border-b border-slate-800 bg-slate-900/60 text-xs font-mono text-slate-300">
               <span>HealthConnectWeightBridge.kt (Android Health Connect WeightRecord Sync)</span>
               <button
-                onClick={() => copyToClipboard(healthConnectWeightCode, 'hc-wearables')}
+                onClick={() => copyToClipboard(HEALTH_CONNECT_WEIGHT_CODE, 'hc-wearables')}
                 className="flex items-center gap-1.5 text-slate-400 hover:text-white transition-colors cursor-pointer"
               >
                 {copiedIndex === 'hc-wearables' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
@@ -471,13 +278,12 @@ class HealthConnectWeightBridge(private val context: Context) {
               </button>
             </div>
             <pre className="p-5 text-xs font-mono text-slate-300 overflow-x-auto leading-relaxed">
-              <code>{healthConnectWeightCode}</code>
+              <code>{HEALTH_CONNECT_WEIGHT_CODE}</code>
             </pre>
           </div>
         </div>
       )}
 
-      {/* Feasibility Matrix Tab */}
       {activeTab === 'matrix' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
           <div className="p-6 border-b border-slate-200 dark:border-slate-800">
